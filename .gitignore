@@ -129,3 +129,6 @@ work_dirs/
 *.toc
 *.fls
 *.fdb_latexmk
+
+# launch_train.py logs
+logs/

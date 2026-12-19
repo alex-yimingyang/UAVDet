@@ -179,8 +179,15 @@ class PeriodicBatchVisualizationHook(Hook):
         num_samples: int = 10,
         score_thr: float = 0.3,
         iou_thr: float = 0.5,
-        out_dir: str = 'visualizations'
+        out_dir: str = 'visualizations',
+        input_size: int = 640,
+        preview_width: int = 1600
     ):
+        # input_size: the padded network input side (640 for VisDrone, 1024 for DOTA tiles).
+        # preview_width: a small JPEG of the first sample is also written as
+        # preview_iter<N>.jpg so launch_train.py can push it to the phone (0 = off).
+        self.input_size = int(input_size)
+        self.preview_width = int(preview_width)
         self.interval = int(interval)
         self.warmup_iters = set(int(i) for i in warmup_iters) if warmup_iters is not None else set()
         self.num_samples = int(num_samples)
@@ -216,6 +223,16 @@ class PeriodicBatchVisualizationHook(Hook):
             for h in getattr(runner, '_hooks', []):
                 if h.__class__.__name__ == 'IterTimerHook' and hasattr(h, 'time'):
                     h.time = time.time()
+
+    def _write_preview(self, src_png: str, dst_jpg: str) -> None:
+        img = cv2.imread(src_png)
+        if img is None:
+            return
+        h, w = img.shape[:2]
+        if w > self.preview_width:
+            img = cv2.resize(img, (self.preview_width, int(round(h * self.preview_width / w))),
+                             interpolation=cv2.INTER_AREA)
+        cv2.imwrite(dst_jpg, img, [cv2.IMWRITE_JPEG_QUALITY, 80])
 
     def _visualize(self, runner, current_iter: int) -> None:
         t0 = time.time()
@@ -307,7 +324,8 @@ class PeriodicBatchVisualizationHook(Hook):
 
                         if len(gt_bboxes) > 0 and hasattr(data_sample, 'scale_factor') and data_sample.scale_factor is not None:
                             sf = data_sample.scale_factor
-                            if (w > 700 or h > 700) and gt_bboxes[:, [0, 2]].max() <= 645 and gt_bboxes[:, [1, 3]].max() <= 645:
+                            lim = self.input_size + 5
+                            if (w > self.input_size + 60 or h > self.input_size + 60) and gt_bboxes[:, [0, 2]].max() <= lim and gt_bboxes[:, [1, 3]].max() <= lim:
                                 gt_bboxes[:, [0, 2]] /= float(sf[0])
                                 gt_bboxes[:, [1, 3]] /= float(sf[1])
 
@@ -352,7 +370,7 @@ class PeriodicBatchVisualizationHook(Hook):
                             log_batch = detector.backbone.last_log_prior
                             b_idx = min(b, log_batch.shape[0] - 1)
                             log_tensor = log_batch[b_idx, 0].cpu().numpy()
-                            log_u8 = _crop_and_normalize_map(log_tensor, h, w, input_size=640, p_low=5.0, p_high=99.5)
+                            log_u8 = _crop_and_normalize_map(log_tensor, h, w, input_size=self.input_size, p_low=5.0, p_high=99.5)
                             log_color = cv2.applyColorMap(log_u8, cv2.COLORMAP_INFERNO)
                             p2_img = cv2.cvtColor(log_color, cv2.COLOR_BGR2RGB)
                         else:
@@ -411,7 +429,7 @@ class PeriodicBatchVisualizationHook(Hook):
                             s_batch = detector.backbone.last_boundary_strengths[0]
                             b_idx = min(b, s_batch.shape[0] - 1)
                             s_map = s_batch[b_idx, 0].cpu().numpy()
-                            s_u8 = _crop_and_normalize_map(s_map, h, w, input_size=640, p_low=10.0, p_high=99.0)
+                            s_u8 = _crop_and_normalize_map(s_map, h, w, input_size=self.input_size, p_low=10.0, p_high=99.0)
                             s_u8 = np.maximum(s_u8, (log_u8.astype(np.float32) * 0.85).astype(np.uint8))
                             p5_img = _draw_mamba_adaptive_route(orig_rgb, s_u8)
                         else:
@@ -435,6 +453,8 @@ class PeriodicBatchVisualizationHook(Hook):
                         filename = f"{img_id}_iter{current_iter}_epoch{runner.epoch + 1}_score{mean_score:.3f}.png"
                         out_path = osp.join(save_dir, filename)
                         _compose_5panel_cv2(panels, out_path, panel_w=640)
+                        if vis_count == 0 and self.preview_width > 0:
+                            self._write_preview(out_path, osp.join(save_dir, f"preview_iter{current_iter}.jpg"))
 
                         vis_count += 1
 
